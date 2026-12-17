@@ -24,7 +24,9 @@ def parse_offers(text):
                 if mm: packs[mm.group(1)] = int(mm.group(2))
             ls = re.search(r"(\d+) lots in stock", p); mo = re.search(r"more than (\d+) lots", p)
             lp = re.search(r"lot price ([\d.,]+) EUR", p)
-            lot = dict(total=int(m.group(1)), packs=packs,
+            ab = re.search(r"sizes NOT in this lot \((.*?)\)", p)
+            absent = [x.strip() for x in ab.group(1).split(", ")] if ab else []
+            lot = dict(total=int(m.group(1)), packs=packs, absent=absent,
                        lots=int(ls.group(1)) if ls else (int(mo.group(1)) if mo else None),
                        atleast=bool(mo), price=lp.group(1) if lp else "")
         if "single items" in p: single = True
@@ -53,15 +55,15 @@ def main(path):
         vals = [mode, "", "", "", "", "", "", ""]
         if lot:
             label = f"{color} {size}".strip()
-            q = lot["packs"].get(label)
+            q = 0 if label in lot["absent"] else lot["packs"].get(label)
             if q is None:  # label may lack colour prefix
-                q = next((v for k, v in lot["packs"].items() if k.endswith(size)), 0)
-            order = [x for x in style_sizes[r[ix["StyleCode"]]]]
+                q = next((v for k, v in lot["packs"].items() if k == size or k.endswith(" " + size)), 0)
             bd = " ".join(f"{k.replace(color, '', 1).strip() or k}x{v}" for k, v in lot["packs"].items())
-            absent = [x for x in order if not any(k.endswith(" " + str(x)) or k == str(x) for k in lot["packs"])]
+            absent = [a.replace(color, "", 1).strip() for a in lot["absent"] if a.startswith(color + " ") or a == color]
             vals = [mode, q, lot["total"], bd, lot["lots"] if lot["lots"] is not None else "",
-                    lot["price"], ", ".join(map(str, absent)),
+                    lot["price"], ", ".join(absent),
                     ("Sold in full lots only. " if mode == "Lot only" else "") +
+                    ("This size is NOT in the lot. " if q == 0 else "") +
                     ("More than %s lots in stock (exact number not shown)" % lot["lots"] if lot["atleast"] else "")]
         for i, v in enumerate(vals): ws.cell(row=n, column=len(hdr) + 1 + i, value=v)
     out = Path(path).with_name(Path(path).stem + "_with_lots.xlsx")

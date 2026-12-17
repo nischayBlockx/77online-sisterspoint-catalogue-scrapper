@@ -192,11 +192,15 @@ def extract_product(page: str, url: str, tile: dict, category: str) -> Product |
             note = f"{tag}single items, stock per size: " + ", ".join(f"{s} {stock.get(s, 0)}" for s in sizes)
         else:
             lots_in = o["lots_in_stock"]
-            per_lot_total, pack_bits = 0, []
+            per_lot_total, pack_bits, absent_bits = 0, [], []
             for colour, qtys in o["rows"]:
                 colour = colour or title_colour
                 for s, q in zip(sizes, qtys):
                     if not q.isdigit() or int(q) == 0:
+                        # size exists in the grid but is NOT in the lot: keep a row (stock 0) and flag it
+                        variants.append(Variant(color=colour, size=s, ean="", sku=item_code(art_no, colour, s) + suffix,
+                                                stock=0, wholesale_price=unit, retail_price=rrp))
+                        absent_bits.append(f"{colour} {s}")
                         continue
                     q = int(q)
                     per_lot_total += q
@@ -205,6 +209,8 @@ def extract_product(page: str, url: str, tile: dict, category: str) -> Product |
                                             stock=pieces, wholesale_price=unit, retail_price=rrp))
                     pack_bits.append(f"{colour} {s} x{q}")
             note = f"{tag}sold as lot of {per_lot_total} pcs ({', '.join(pack_bits)})"
+            if absent_bits:
+                note += f"; sizes NOT in this lot ({', '.join(absent_bits)})"
             if lots_in is not None and o.get("stock_is_minimum"):
                 note += f"; more than {lots_in} lots in stock (portal shows no exact number), so at least {lots_in * per_lot_total} pcs"
             elif lots_in is not None:
