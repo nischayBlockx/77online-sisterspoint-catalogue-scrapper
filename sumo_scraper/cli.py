@@ -66,8 +66,19 @@ def _new_session() -> requests.Session:
 
 def login() -> bool:
     global _session, _login_at
-    env = _env()
     s = _new_session()
+    ck = Path(".auth/sp_cookie.txt")
+    if ck.exists():  # cookie login (copy the Cookie: header after logging in in a browser)
+        s.headers["Cookie"] = ck.read_text().strip()
+        r = s.get(f"{BASE}/kategori/tops", timeout=40)
+        if r.status_code == 200 and 'id="login-form"' not in r.text:
+            _session, _login_at = s, time.time()
+            return True
+        log.warning("Cookie in .auth/sp_cookie.txt is not logged in")
+        s.headers.pop("Cookie", None)
+        if not Path(".env").exists():
+            return False
+    env = _env()
     t = s.get(f"{BASE}/login", timeout=40).text
     fid = re.search(r'name="formid"[^>]*value="([^"]*)"', t) or re.search(r'value="([^"]*)"[^>]*name="formid"', t)
     action = re.search(r'<form action="([^"]+)"', t)
