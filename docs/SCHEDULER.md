@@ -20,9 +20,8 @@ GitHub only runs scheduled workflows from the **default branch**, so merge this 
 Cookies expire. When one does, the check step fails that supplier's job (too few styles), nothing is uploaded and
 the old Drive file stays. Paste a fresh cookie into the secret and re-run.
 
-Dashboard: if secret `DASHBOARD_API_KEY` is set, each job also POSTs its final xlsx to `https://buyer.77online.workers.dev/api/import/sheets?supplier=<name>&filename=<file>` with `Authorization: Bearer <key>`.
 
-Dashboard upload: after the check, each file is POSTed to the dashboard import API (secret `SUPPLIER_UPLOAD_TOKEN`; supplier IDs are the `dash_id` values in the workflow, they must match the Import page).
+Dashboard upload: after the check, each file is POSTed to the dashboard import API (secret `SUPPLIER_UPLOAD_TOKEN`; the supplier ID sent is `sisterspoint`, `hailys` or `zabaione` (the matrix `supplier` value) and must match the Import page).
 
 Drive file names: `SistersPoint_catalogue_latest.xlsx`, `Hailys_catalogue_latest.xlsx`, `Zabaione_catalogue_latest.xlsx`.
 The sheets contain the wholesale price: keep the Drive folder private.
