@@ -35,18 +35,19 @@ def base_style_code(code: str) -> str:
     return m.group(1) if m else (code or "")
 
 
-def price_info(p: Product, price: float | None) -> tuple[float | None, int | None, str]:
+def price_info(p: Product, price: float | None, orig_override: float | None = None) -> tuple[float | None, int | None, str]:
     """(original wholesale price, discount %, on-offer text).
 
     Original price comes from the supplier when it publishes one (Bestseller originalPrice, Sisters Point
     "was" price). Hailys/Zabaione only flag items as Sale and show the reduced price, so no original exists.
     """
-    orig = None
-    raw = p.attributes.get("original_price") if p.attributes else None
-    try:
-        orig = float(raw) if raw not in (None, "") else None
-    except (TypeError, ValueError):
-        orig = None
+    orig = orig_override
+    raw = p.attributes.get("original_price") if (orig is None and p.attributes) else None
+    if orig is None:
+        try:
+            orig = float(raw) if raw not in (None, "") else None
+        except (TypeError, ValueError):
+            orig = None
     if orig is None:
         m = re.search(r"\(was EUR ([\d.]+)\)", p.description or "")
         orig = float(m.group(1)) if m else None
@@ -70,7 +71,7 @@ def product_to_rows(p: Product, cfg: dict | None = None) -> list[dict]:
         row = {c: "" for c in CATALOGUE_COLUMNS}
         size = v.size or "one size"
         color = v.color or p.color
-        orig_price, disc_pct, on_offer = price_info(p, v.wholesale_price if v.wholesale_price is not None else p.wholesale_price)
+        orig_price, disc_pct, on_offer = price_info(p, v.wholesale_price if v.wholesale_price is not None else p.wholesale_price, v.original_price)
         row.update({
             "Brand": p.brand or cfg.get("default_brand", ""),
             "ItemMainCategory": p.category,
@@ -98,6 +99,7 @@ def product_to_rows(p: Product, cfg: dict | None = None) -> list[dict]:
             "Original_Wholesale_Price_Euro": fmt_decimal(orig_price, decimal_comma) if orig_price else "",
             "Discount_Percent": disc_pct if disc_pct is not None else "",
             "On_Offer": on_offer,
+            "AI_Generated": "" if v.ai_generated is None else ("Yes" if v.ai_generated else "No"),
         })
         for col, img in image_slots(p, v, images).items():
             row[col] = img
@@ -196,23 +198,24 @@ def write_catalogue_xlsx(rows: list[dict], path: Path) -> None:
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
-    ws.append(CATALOGUE_COLUMNS)
+    cols = [c for c in CATALOGUE_COLUMNS if c != "AI_Generated" or any(r.get(c) for r in rows)]
+    ws.append(cols)
     for c in ws[1]:
         c.font = Font(bold=True)
     for r in rows:
         values = []
-        for c in CATALOGUE_COLUMNS:
+        for c in cols:
             v = r.get(c, "")
             if c == "EAN" and str(v).isdigit():
                 v = int(v)  # reference stores EANs as numbers
             values.append(v)
         ws.append(values)
-    ean_col = CATALOGUE_COLUMNS.index("EAN") + 1
+    ean_col = cols.index("EAN") + 1
     for (cell,) in ws.iter_rows(min_row=2, min_col=ean_col, max_col=ean_col):
         cell.number_format = "0"
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
-    for i, c in enumerate(CATALOGUE_COLUMNS, 1):
+    for i, c in enumerate(cols, 1):
         ws.column_dimensions[get_column_letter(i)].width = max(10, min(40, len(c) + 4))
     wb.save(path)
 
@@ -269,6 +272,8 @@ def _shop_tags_and_vendor(first: dict) -> tuple[list[str], str]:
         brand = "Hailys"
     if str(first.get("On_Offer") or "").startswith("Yes") and "Sale" not in tags:
         tags.append("Sale")
+    if str(first.get("AI_Generated") or "") == "Yes":
+        tags.append("AI generated")
     return tags, brand
 
 

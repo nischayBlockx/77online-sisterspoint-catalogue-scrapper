@@ -166,6 +166,25 @@ def _imgs(objs) -> list[str]:
     return [u for u in urls if u]
 
 
+def line_first(srcs: list[dict], line: dict) -> list[dict]:
+    """Master dicts from the favourite-list line first (they carry the colour's price), then the rest."""
+    ids = {id(m) for m in line.get("masters") or []}
+    return sorted(srcs, key=lambda m: 0 if id(m) in ids else 1)
+
+
+def _ai_flag(srcs: list[dict]) -> bool | None:
+    """True when the colour's main photo is marked AI generated (the tile badge on the portal)."""
+    vals = []
+    for m in srcs:
+        pi = m.get("primaryImage") or {}
+        if isinstance(pi, dict) and pi.get("isAiGenerated") is not None:
+            vals.append(bool(pi["isAiGenerated"]))
+        imgs = m.get("images") or []
+        if imgs and isinstance(imgs[0], dict) and imgs[0].get("isAiGenerated") is not None:
+            vals.append(bool(imgs[0]["isAiGenerated"]))
+    return any(vals) if vals else None
+
+
 def build_product(line: dict, detail: dict | None, sizes: dict | None, category: str = "") -> Product | None:
     """Full product: descriptions from the detail call, sizes/EANs/stock from the sizes call."""
     if detail and detail.get("pricingDetails") and not line.get("pricingDetails"):
@@ -210,6 +229,12 @@ def build_product(line: dict, detail: dict | None, sizes: dict | None, category:
         colour = next((x.get("name") for x in srcs if x.get("name") and x.get("name") != mid_num), "") \
             or (m.get("colour") or {}).get("name") or p.color
         imgs = next((_imgs(x.get("images")) for x in srcs if _imgs(x.get("images"))), [])
+        # per-colour price and AI-photo flag (the list line has them per colour; fall back to the style level)
+        pr = next((x.get("pricingDetails") for x in srcs if x.get("pricingDetails")), None) or {}
+        w_price = pr.get("price") if pr.get("price") is not None else p.wholesale_price
+        r_price = pr.get("recommendedRetailPrice") if pr.get("recommendedRetailPrice") is not None else p.retail_price
+        o_price = pr.get("originalPrice") if pr.get("discount") else None
+        ai = _ai_flag(srcs)
         order = list(m.get("sizes") or [])
         for grp in m.get("variantsGroupedByLength") or []:
             length = re.sub(r"[^0-9A-Za-z.]", "", grp.get("length") or "")
@@ -222,7 +247,8 @@ def build_product(line: dict, detail: dict | None, sizes: dict | None, category:
                         color=colour, size=f"{size}/{length}" if length else size, ean=str(ean),
                         sku=f"{p.style_code}-{mid.replace('M_', '')}-{size}{('-' + length) if length else ''}",
                         stock=int(stock) if isinstance(stock, (int, float)) else None,
-                        wholesale_price=p.wholesale_price, retail_price=p.retail_price, images=imgs))
+                        wholesale_price=w_price, retail_price=r_price, images=imgs,
+                        original_price=o_price, ai_generated=ai))
     # colours of the style that have no orderable sizes: keep a record instead of exporting size-less rows
     with_sizes = {v.sku.split("-")[1] for v in variants}
     no_sizes = []
@@ -243,6 +269,15 @@ def build_product(line: dict, detail: dict | None, sizes: dict | None, category:
         if len(seen[v.color]) > 1:
             v.color = f"{v.color} ({v.sku.split('-')[1]})"
     if variants:
+        # the colour shown on the portal tile (primary image) goes first, so style-level tags follow the tile
+        prim = ((line.get("primaryImage") or {}).get("size1800") or (line.get("primaryImage") or {}).get("size450") or "")
+        prim_mid = ""
+        for m in line.get("masters") or []:
+            pi = m.get("primaryImage") or {}
+            if prim and prim in (pi.get("size1800"), pi.get("size450")):
+                prim_mid = str(m.get("id", "")).replace("M_", ""); break
+        if prim_mid:
+            variants.sort(key=lambda v: 0 if v.sku.split("-")[1] == prim_mid else 1)
         p.variants = variants
         p.color = variants[0].color
     return p

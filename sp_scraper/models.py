@@ -43,6 +43,7 @@ CATALOGUE_COLUMNS = [
     "Original_Wholesale_Price_Euro",
     "Discount_Percent",
     "On_Offer",
+    "AI_Generated",  # only written when a scraper sets it (Bestseller: supplier marks AI-made photos)
 ]
 
 # Image columns in the order images are assigned to them.
@@ -67,6 +68,8 @@ class Variant:
     wholesale_price: float | None = None
     retail_price: float | None = None
     images: list[str] = field(default_factory=list)
+    original_price: float | None = None   # colour-level price before discount, when the supplier publishes one
+    ai_generated: bool | None = None      # supplier flags the colour's main photo as AI generated
 
 
 @dataclass
