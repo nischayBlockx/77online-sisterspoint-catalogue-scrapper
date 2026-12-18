@@ -29,6 +29,35 @@ def slugify(text: str) -> str:
 
 
 # --------------------------------------------------------------------------- products -> rows
+def base_style_code(code: str) -> str:
+    """Style code without the colour suffix (e.g. '19059-904' -> '19059')."""
+    m = re.fullmatch(r"(\d+)-\d+", (code or "").strip())
+    return m.group(1) if m else (code or "")
+
+
+def price_info(p: Product, price: float | None) -> tuple[float | None, int | None, str]:
+    """(original wholesale price, discount %, on-offer text).
+
+    Original price comes from the supplier when it publishes one (Bestseller originalPrice, Sisters Point
+    "was" price). Hailys/Zabaione only flag items as Sale and show the reduced price, so no original exists.
+    """
+    orig = None
+    raw = p.attributes.get("original_price") if p.attributes else None
+    try:
+        orig = float(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        orig = None
+    if orig is None:
+        m = re.search(r"\(was EUR ([\d.]+)\)", p.description or "")
+        orig = float(m.group(1)) if m else None
+    if orig and price and orig > price:
+        return orig, round((1 - price / orig) * 100), "Yes"
+    flags = (p.attributes or {}).get("flags", "") or ""
+    if "Sale" in str(flags).split(","):
+        return None, None, "Yes (supplier Sale flag, original price not published)"
+    return None, None, "No"
+
+
 def product_to_rows(p: Product, cfg: dict | None = None) -> list[dict]:
     cfg = cfg or {}
     decimal_comma = cfg.get("decimal_comma", True)
@@ -41,6 +70,7 @@ def product_to_rows(p: Product, cfg: dict | None = None) -> list[dict]:
         row = {c: "" for c in CATALOGUE_COLUMNS}
         size = v.size or "one size"
         color = v.color or p.color
+        orig_price, disc_pct, on_offer = price_info(p, v.wholesale_price if v.wholesale_price is not None else p.wholesale_price)
         row.update({
             "Brand": p.brand or cfg.get("default_brand", ""),
             "ItemMainCategory": p.category,
@@ -49,7 +79,7 @@ def product_to_rows(p: Product, cfg: dict | None = None) -> list[dict]:
             "ItemDescription": " ".join(x for x in (p.style_name, color, size) if x),
             "Color": color,
             "Size": size,
-            "StyleCode": p.style_code,
+            "StyleCode": base_style_code(p.style_code),
             "StyleName": p.style_name,
             "Wholesale_Price_Euro": fmt_decimal(v.wholesale_price if v.wholesale_price is not None else p.wholesale_price, decimal_comma),
             "Retail_Price_Euro": fmt_decimal(v.retail_price if v.retail_price is not None else p.retail_price, decimal_comma),
@@ -64,11 +94,64 @@ def product_to_rows(p: Product, cfg: dict | None = None) -> list[dict]:
             "ProductText": p.description,
             "CreationDate": today,
             "Available Stock": "" if v.stock is None else v.stock,
+            "ProductLink": p.url,
+            "Original_Wholesale_Price_Euro": fmt_decimal(orig_price, decimal_comma) if orig_price else "",
+            "Discount_Percent": disc_pct if disc_pct is not None else "",
+            "On_Offer": on_offer,
         })
-        for col, img in zip(IMAGE_COLUMNS, images):
+        for col, img in image_slots(p, v, images).items():
             row[col] = img
         rows.append(row)
     return rows
+
+
+def _by_suffix(images: list[str]) -> dict[str, str]:
+    """Bestseller photo number (001 flat front, 002 flat back, 003 model front, 004 model back, ...)."""
+    out: dict[str, str] = {}
+    for u in images:
+        m = re.search(r"_(\d{3})(?:-b)?\.webp$", u)  # videos (.mp4) are skipped
+        if m:
+            out.setdefault(m.group(1), u)
+    return out
+
+
+def image_slots(p: Product, v: Variant, images: list[str]) -> dict[str, str]:
+    """Which photo goes in which catalogue column, per supplier.
+
+    Model columns (MW1 front, MW2 back, MW4/MW5 extra views) only ever hold photos of a person wearing the
+    item; flat product shots go to P1 (front) and P2 (back). Hailys/Zabaione only have product shots.
+    """
+    brand = (p.brand or "").lower()
+    if brand in ("vero moda", "only"):
+        d = _by_suffix(images)
+        slots = {"ImageProductP1": d.get("001"), "ImageProductP2": d.get("002")}
+        if any(k in d for k in ("003", "004", "005", "006")):  # no model photo -> leave model columns empty
+            slots.update({"ImageModelMW1": d.get("003"), "ImageModelMW2": d.get("004"),
+                          "ImageModelMW4": d.get("006"), "ImageModelMW5": d.get("007")})
+        return {k: u for k, u in slots.items() if u}
+    if brand in ("hailys", "haily\u00b4s teens", "z-one", "zabaione"):
+        groups: dict[str, dict[int, str]] = {}
+        for u in images:
+            m = re.search(r"/(\d+)_(\d+)\.\w+$", u)
+            if m:
+                groups.setdefault(m.group(1), {})[int(m.group(2))] = u
+        sets = [groups[k] for k in sorted(groups)]
+        colours = list(dict.fromkeys(x.color for x in p.variants))
+        g = {}
+        if sets:
+            idx = colours.index(v.color) if (len(colours) > 1 and len(sets) == len(colours) and v.color in colours) else 0
+            g = sets[idx]
+        slots = {"ImageProductP1": g.get(1), "ImageProductP2": g.get(2), "ImageProductP30": g.get(3)}
+        return {k: u for k, u in slots.items() if u}
+    kinds = p.attributes.get("image_kinds") if p.attributes else None
+    if kinds and len(kinds) == len(images):  # Sisters Point: "M"/"F" (model/flat) per gallery photo, in order
+        model = [u for u, k in zip(images, kinds) if k == "M"]
+        flat = [u for u, k in zip(images, kinds) if k == "F"]
+        slots = {"ImageModelMW1": model[0] if model else None, "ImageModelMW2": model[1] if len(model) > 1 else None,
+                 "ImageModelMW4": model[2] if len(model) > 2 else None, "ImageModelMW5": model[3] if len(model) > 3 else None,
+                 "ImageProductP1": flat[0] if flat else None, "ImageProductP2": flat[1] if len(flat) > 1 else None}
+        return {k: u for k, u in slots.items() if u}
+    return dict(zip(IMAGE_COLUMNS, images))
 
 
 def products_to_rows(products: Iterable[Product], cfg: dict | None = None) -> list[dict]:
@@ -170,6 +253,25 @@ SHOPIFY_COLUMNS = [
     "Cost per item", "Status",
 ]
 
+# Gallery order on the shop: model photos first (hero image), then flat shots.
+SHOPIFY_IMAGE_ORDER = ["ImageModelMW1", "ImageModelMW2", "ImageProductP1", "ImageProductP2",
+                       "ImageModelMW4", "ImageModelMW5", "ImageProductP30"]
+SEASON_TAGS = {"NOS": "NOS", "TOPSELLER": "Top Seller", "BLACK WEEKS": "Black Weeks",
+               "GREAT OFFERS": "Great Offers", "PARTY": "Party"}
+
+
+def _shop_tags_and_vendor(first: dict) -> tuple[list[str], str]:
+    """Clean storefront tags (NOS, Top Seller ...) and one vendor per brand (Hailys lines become tags)."""
+    tags = [SEASON_TAGS.get(t.strip(), t.strip().title()) for t in str(first.get("Season") or "").split(",") if t.strip()]
+    brand = str(first.get("Brand") or "")
+    if brand in ("Z-ONE", "Haily\u00b4s Teens"):
+        tags.append("Z-ONE" if brand == "Z-ONE" else "Hailys Teens")
+        brand = "Hailys"
+    if str(first.get("On_Offer") or "").startswith("Yes") and "Sale" not in tags:
+        tags.append("Sale")
+    return tags, brand
+
+
 SIZE_ORDER = ["XXXS", "XXS", "XS", "S", "M", "L", "XL", "XXL", "2XL", "XXXL", "3XL", "4XL", "5XL", "6XL"]
 
 
@@ -253,14 +355,15 @@ def rows_to_shopify(rows: list[dict], cfg: dict | None = None) -> list[dict]:
         images: list[str] = []
         color_image: dict[str, str] = {}
         for i in items:
-            for col in IMAGE_COLUMNS:
+            for col in SHOPIFY_IMAGE_ORDER:
                 u = str(i.get(col) or "").strip()
                 if u:
                     color_image.setdefault(str(i.get("Color") or ""), u)
                     if u not in images:
                         images.append(u)
 
-        tags = [t for t in [first.get("Brand"), first.get("ItemMainCategory"), first.get("Season"), first.get("Gender")] if t]
+        season_tags, brand_name = _shop_tags_and_vendor(first)
+        tags = [t for t in [brand_name, first.get("ItemMainCategory"), *season_tags, first.get("Gender")] if t]
         tags += extra_tags
         seen_option_values: set[tuple] = set()
         variant_rows = []
@@ -308,7 +411,7 @@ def rows_to_shopify(rows: list[dict], cfg: dict | None = None) -> list[dict]:
         variant_rows[0].update({
             "Title": title,
             "Body (HTML)": _body_html(first),
-            "Vendor": vendor_override or first.get("Brand") or "",
+            "Vendor": vendor_override or brand_name or "",
             "Product Category": shop.get("product_category", ""),
             "Type": first.get("ItemMainCategory") or "",
             "Tags": ", ".join(dict.fromkeys(str(t) for t in tags)),

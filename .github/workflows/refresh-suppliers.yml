@@ -1,0 +1,102 @@
+name: Refresh supplier catalogues
+
+on:
+  schedule:
+    - cron: "0 7,13,19 * * *"   # 3 runs a day, UTC
+  workflow_dispatch:
+
+concurrency:
+  group: refresh-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+      GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - supplier: sisterspoint
+            module: sumo_scraper
+            args: ""
+            out: output/sistersPoint
+            catalogue: sp_catalogue_all.xlsx
+            lots: false
+            drive_name: SistersPoint_catalogue_latest.xlsx
+            min_products: 300
+            min_rows: 2000
+          - supplier: hailys
+            module: hl_scraper
+            args: "--site hailys"
+            out: output/hailys
+            catalogue: hl_catalogue_all.xlsx
+            lots: true
+            drive_name: Hailys_catalogue_latest.xlsx
+            min_products: 800
+            min_rows: 4000
+          - supplier: zabaione
+            module: hl_scraper
+            args: "--site zabaione"
+            out: output/zabaione
+            catalogue: za_catalogue_all.xlsx
+            lots: true
+            drive_name: Zabaione_catalogue_latest.xlsx
+            min_products: 600
+            min_rows: 3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-scheduler.txt
+      - run: pip install -r requirements-scheduler.txt
+
+      - name: Write logins / cookies from secrets
+        env:
+          SP_USERNAME: ${{ secrets.SP_USERNAME }}
+          SP_PASSWORD: ${{ secrets.SP_PASSWORD }}
+          SP_COOKIE: ${{ secrets.SP_COOKIE }}
+          HAILYS_COOKIE: ${{ secrets.HAILYS_COOKIE }}
+          ZABAIONE_COOKIE: ${{ secrets.ZABAIONE_COOKIE }}
+        run: |
+          mkdir -p .auth
+          case "${{ matrix.supplier }}" in
+            sisterspoint)
+              [ -n "$SP_USERNAME" ] && printf 'SP_USERNAME=%s\nSP_PASSWORD=%s\n' "$SP_USERNAME" "$SP_PASSWORD" > .env
+              [ -n "$SP_COOKIE" ] && printf '%s' "$SP_COOKIE" > .auth/sp_cookie.txt || true ;;
+            hailys)   printf '%s' "$HAILYS_COOKIE" > .auth/hailys_cookie.txt ;;
+            zabaione) printf '%s' "$ZABAIONE_COOKIE" > .auth/zabaione_cookie.txt ;;
+          esac
+
+      - name: Scrape (fresh)
+        run: python -m ${{ matrix.module }} ${{ matrix.args }} scrape --fresh --workers 5
+
+      - name: Add lot columns
+        if: matrix.lots
+        run: python tools/add_lot_columns.py ${{ matrix.out }}/${{ matrix.catalogue }}
+
+      - name: Check the result
+        run: python tools/check_output.py ${{ matrix.out }}/${{ matrix.catalogue }} ${{ matrix.min_products }} ${{ matrix.min_rows }}
+
+      - name: Pick the final file
+        run: |
+          f="${{ matrix.out }}/${{ matrix.catalogue }}"
+          [ "${{ matrix.lots }}" = "true" ] && f="${f%.xlsx}_with_lots.xlsx"
+          mkdir -p upload && cp "$f" "upload/${{ matrix.drive_name }}"
+          echo "FINAL=$f" >> "$GITHUB_ENV"
+
+      - name: Keep as workflow artifact (14 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.supplier }}-catalogue
+          path: upload/${{ matrix.drive_name }}
+          retention-days: 14
+
+      - name: Upload to Google Drive
+        if: env.GDRIVE_SA_JSON != '' && env.GDRIVE_FOLDER_ID != ''
+        run: python tools/upload_drive.py "upload/${{ matrix.drive_name }}:${{ matrix.drive_name }}"
