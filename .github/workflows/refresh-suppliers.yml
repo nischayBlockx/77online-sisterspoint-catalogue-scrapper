@@ -16,6 +16,7 @@ jobs:
     env:
       GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
       GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+      DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
     strategy:
       fail-fast: false
       matrix:
@@ -100,3 +101,12 @@ jobs:
       - name: Upload to Google Drive
         if: env.GDRIVE_SA_JSON != '' && env.GDRIVE_FOLDER_ID != ''
         run: python tools/upload_drive.py "upload/${{ matrix.drive_name }}:${{ matrix.drive_name }}"
+
+      - name: Send to dashboard
+        if: env.DASHBOARD_API_KEY != ''
+        run: |
+          curl --fail-with-body -sS -m 300 -X POST \
+            "https://buyer.77online.workers.dev/api/import/sheets?supplier=${{ matrix.supplier }}&filename=${{ matrix.catalogue }}" \
+            -H "Authorization: Bearer $DASHBOARD_API_KEY" \
+            -H "Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" \
+            --data-binary @"upload/${{ matrix.drive_name }}"
