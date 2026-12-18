@@ -168,6 +168,9 @@ def _imgs(objs) -> list[str]:
 
 def build_product(line: dict, detail: dict | None, sizes: dict | None, category: str = "") -> Product | None:
     """Full product: descriptions from the detail call, sizes/EANs/stock from the sizes call."""
+    if detail and detail.get("pricingDetails") and not line.get("pricingDetails"):
+        # the favourite-list lines no longer carry prices; the product detail call does
+        line = {**line, "pricingDetails": detail["pricingDetails"]}
     p = extract_product_from_api(line, category=category)
     if not p:
         return None

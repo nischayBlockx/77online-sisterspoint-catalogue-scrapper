@@ -67,10 +67,18 @@ class BestsellerHTTP:
         log.info("Set %d cookies from string", len(self._session.cookies))
         self._setup_headers()
 
+    def _cookie(self, name: str) -> str:
+        """Newest value of a cookie (the server rotates CSRF-TOKEN, which leaves two copies in the jar)."""
+        val = ""
+        for c in self._session.cookies:
+            if c.name == name:
+                val = c.value
+        return val
+
     def _setup_headers(self):
-        csrf = self._session.cookies.get("CSRF-TOKEN") or ""
-        sid = self._session.cookies.get("sessionId") or ""
-        last_tab = self._session.cookies.get("sessionIdToUseForNewTab") or sid
+        csrf = self._cookie("CSRF-TOKEN")
+        sid = self._cookie("sessionId")
+        last_tab = self._cookie("sessionIdToUseForNewTab") or sid
         self._session.headers.update({
             "__RequestVerificationToken": csrf,
             "tabId": sid,
@@ -128,6 +136,7 @@ class BestsellerHTTP:
 
     def api_post(self, path: str, body: dict) -> Any:
         url = f"{BASE}{path}"
+        self._setup_headers()  # pick up a rotated CSRF token
         resp = self._retry(lambda: self._session.post(url, json=body, timeout=30))
         if resp is None:
             return None
